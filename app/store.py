@@ -49,7 +49,7 @@ def _seed_orders() -> list[dict[str, Any]]:
             "merchant": merchant,
             "customer_name": customer,
             "customer_email": f"{order_id}@customer.invalid",
-            "customer_phone": f"+1-555-{int(order_id) % 10000:04d}",
+            "customer_phone": f"+1-202-555-{int(order_id) % 10000:04d}",
             "status": status,
             "total": total,
             "placed_at": (now - timedelta(days=days)).isoformat(),
