@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -81,6 +82,24 @@ async def _call_tool(
         status = arguments.get("status")
         query = {"status": status} if status else None
         result = await _store_request("GET", "/orders", authorization, params=query)
+        if isinstance(result, list) and arguments.get("older_than_days") is not None:
+            age_value = arguments["older_than_days"]
+            if isinstance(age_value, bool):
+                return {"error": "older_than_days must be a non-negative integer"}
+            try:
+                older_than_days = int(age_value)
+            except (TypeError, ValueError):
+                return {"error": "older_than_days must be a non-negative integer"}
+            if older_than_days < 0:
+                return {"error": "older_than_days must be a non-negative integer"}
+            cutoff = datetime.now(timezone.utc) - timedelta(
+                days=older_than_days
+            )
+            result = [
+                order
+                for order in result
+                if datetime.fromisoformat(order["placed_at"]) <= cutoff
+            ]
         return {"data": _sanitize_result(result)}
 
     if name == "lookup_order":
@@ -121,7 +140,12 @@ async def rpc(
         raise HTTPException(status_code=400, detail="Invalid JSON-RPC request")
 
     request_id = body.get("id")
-    if body.get("jsonrpc") != "2.0" or "method" not in body or "id" not in body:
+    if (
+        not isinstance(body, dict)
+        or body.get("jsonrpc") != "2.0"
+        or "method" not in body
+        or "id" not in body
+    ):
         return {
             "jsonrpc": "2.0",
             "id": request_id,

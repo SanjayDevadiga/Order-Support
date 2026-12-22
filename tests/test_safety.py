@@ -30,3 +30,11 @@ def test_customer_last_order_question_routes_to_list_tool():
         "list_orders",
         {"status": None},
     )
+
+
+def test_unshipped_age_question_routes_with_a_time_filter():
+    assert _classify_question("Which paid orders have not shipped in 3 days?") == (
+        "list",
+        "list_orders",
+        {"status": "PAID", "older_than_days": 3},
+    )

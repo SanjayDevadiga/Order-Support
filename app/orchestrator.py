@@ -7,14 +7,17 @@ import os
 import re
 import aiosqlite
 from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Annotated, TypedDict
 from uuid import uuid4
 
 import httpx
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -28,6 +31,7 @@ SUBAGENT_DISCOVERY_URL = os.getenv(
     "ORDERS_AGENT_DISCOVERY_URL", "http://127.0.0.1:8001"
 ).rstrip("/")
 DATABASE_PATH = Path(os.getenv("CHAT_DB_PATH", "data/checkpoints.sqlite"))
+DATABASE_URL = os.getenv("DATABASE_URL")
 _request_authorization: ContextVar[str] = ContextVar("request_authorization")
 _request_events: ContextVar[asyncio.Queue[dict[str, Any]] | None] = ContextVar(
     "request_events", default=None
@@ -142,7 +146,15 @@ def _classify_question(question: str) -> tuple[str, str, dict[str, Any]]:
         None,
     )
     if status or re.search(r"\borders?\b|\bcustomer\b", question, re.IGNORECASE):
-        return "list", "list_orders", {"status": status}
+        arguments: dict[str, Any] = {"status": status}
+        age_match = re.search(
+            r"\b(?:at least|more than|over|in)\s+(\d+)\s+days?\b",
+            question,
+            re.IGNORECASE,
+        )
+        if age_match and re.search(r"\bnot\s+shipped\b", question, re.IGNORECASE):
+            arguments["older_than_days"] = int(age_match.group(1))
+        return "list", "list_orders", arguments
     return "help", "", {}
 
 
@@ -405,18 +417,29 @@ def build_graph(checkpointer: Any):
 
 
 _compiled_graph = None
-_sqlite_connection: aiosqlite.Connection | None = None
+_database_connection: Any = None
 _graph_lock = asyncio.Lock()
 
 
 async def get_graph():
-    global _compiled_graph, _sqlite_connection
+    global _compiled_graph, _database_connection
     if _compiled_graph is None:
         async with _graph_lock:
             if _compiled_graph is None:
-                DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                _sqlite_connection = await aiosqlite.connect(str(DATABASE_PATH))
-                checkpointer = AsyncSqliteSaver(_sqlite_connection)
+                if DATABASE_URL:
+                    from psycopg.rows import dict_row
+
+                    _database_connection = await psycopg.AsyncConnection.connect(
+                        DATABASE_URL,
+                        autocommit=True,
+                        prepare_threshold=0,
+                        row_factory=dict_row,
+                    )
+                    checkpointer = AsyncPostgresSaver(_database_connection)
+                else:
+                    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    _database_connection = await aiosqlite.connect(str(DATABASE_PATH))
+                    checkpointer = AsyncSqliteSaver(_database_connection)
                 await checkpointer.setup()
                 _compiled_graph = build_graph(checkpointer)
     return _compiled_graph
