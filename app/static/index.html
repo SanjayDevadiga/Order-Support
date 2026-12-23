@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ShopHub Order Support</title>
+    <style>
+      body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 system-ui, sans-serif; color: #222; }
+      label { display: block; margin: 0.75rem 0 0.25rem; }
+      input, select, textarea, button { font: inherit; padding: 0.45rem; }
+      input, select, textarea { box-sizing: border-box; width: 100%; }
+      textarea { min-height: 5rem; resize: vertical; }
+      .row, .actions { display: flex; gap: 0.5rem; align-items: center; }
+      .actions[hidden] { display: none; }
+      .row > label { flex: 1; }
+      #messages { border: 1px solid #ccc; min-height: 12rem; padding: 0.75rem; margin: 1rem 0; }
+      .message { white-space: pre-wrap; margin: 0.5rem 0; }
+      .status { color: #555; min-height: 1.5rem; }
+      button { cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <h1>ShopHub Order Support</h1>
+    <p>Try listing orders, looking up an order, or requesting a refund or cancellation.</p>
+
+    <div class="row">
+      <label>
+        Demo merchant
+        <select id="token">
+          <option value="merchant-a-token">Merchant A</option>
+          <option value="merchant-b-token">Merchant B</option>
+          <option value="unassigned-token">Unassigned account (to test access errors)</option>
+        </select>
+      </label>
+      <label>
+        Conversation ID
+        <input id="thread" value="frontend-demo">
+      </label>
+    </div>
+
+    <div id="messages" aria-live="polite"></div>
+    <div id="approval" class="actions" hidden>
+      <button id="approve" type="button">Approve action</button>
+      <button id="reject" type="button">Reject action</button>
+    </div>
+    <p id="status" class="status" role="status"></p>
+
+    <form id="chat-form">
+      <label for="message">Message</label>
+      <textarea id="message" required placeholder="For example: list my paid orders"></textarea>
+      <p class="actions">
+        <button id="send" type="submit">Send</button>
+        <button id="clear" type="button">Clear conversation view</button>
+      </p>
+    </form>
+
+    <script>
+      const form = document.querySelector("#chat-form");
+      const messageInput = document.querySelector("#message");
+      const messages = document.querySelector("#messages");
+      const status = document.querySelector("#status");
+      const approval = document.querySelector("#approval");
+      const sendButton = document.querySelector("#send");
+
+      function addMessage(role, text) {
+        const entry = document.createElement("p");
+        entry.className = "message";
+        entry.textContent = `${role}: ${text}`;
+        messages.append(entry);
+        messages.scrollTop = messages.scrollHeight;
+        return entry;
+      }
+
+      async function streamRequest(url, body) {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${document.querySelector("#token").value}`,
+            ...(body ? { "Content-Type": "application/json" } : {})
+          },
+          ...(body ? { body: JSON.stringify(body) } : {})
+        });
+        if (!response.ok) {
+          let detail = `Request failed (${response.status})`;
+          if ((response.headers.get("content-type") || "").includes("application/json")) {
+            const error = await response.json();
+            detail = error.detail || detail;
+          } else {
+            const text = await response.text();
+            if (text) detail = text;
+          }
+          throw new Error(detail);
+        }
+        if (!response.body) throw new Error("The server did not return a response stream.");
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let assistantEntry;
+        let answer = "";
+
+        async function handleBlock(block) {
+          let eventName = "message";
+          let data = "";
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith("event: ")) eventName = line.slice(7);
+            if (line.startsWith("data: ")) data += line.slice(6);
+          }
+          if (!data) return;
+          const event = JSON.parse(data);
+          if (eventName === "token") {
+            answer += event.text;
+            if (!assistantEntry) assistantEntry = addMessage("Assistant", "");
+            assistantEntry.textContent = `Assistant: ${answer}`;
+          } else if (eventName === "tool_started") {
+            status.textContent = `Running ${event.tool}...`;
+          } else if (eventName === "tool_finished") {
+            status.textContent = "Preparing your answer...";
+          } else if (eventName === "error") {
+            throw new Error(event.message || "The request failed.");
+          }
+        }
+
+        while (true) {
+          const { value, done } = await reader.read();
+          buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+          const blocks = buffer.split(/\r?\n\r?\n/);
+          buffer = blocks.pop();
+          for (const block of blocks) await handleBlock(block);
+          if (done) break;
+        }
+        if (buffer.trim()) await handleBlock(buffer);
+        return answer;
+      }
+
+      function setBusy(busy) {
+        sendButton.disabled = busy;
+        document.querySelector("#approve").disabled = busy;
+        document.querySelector("#reject").disabled = busy;
+      }
+
+      async function run(url, body) {
+        const thread = document.querySelector("#thread").value.trim();
+        if (!thread) throw new Error("Enter a conversation ID.");
+        setBusy(true);
+        status.textContent = "Connecting...";
+        try {
+          const answer = await streamRequest(url(thread), body);
+          approval.hidden = !answer.includes("Proposal:");
+          status.textContent = "Ready";
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const message = messageInput.value.trim();
+        if (!message) return;
+        addMessage("You", message);
+        messageInput.value = "";
+        try {
+          await run((thread) => `/chat/${encodeURIComponent(thread)}/stream`, { message });
+        } catch (error) {
+          status.textContent = error.message;
+          addMessage("Error", error.message);
+        }
+      });
+
+      for (const action of ["approve", "reject"]) {
+        document.querySelector(`#${action}`).addEventListener("click", async () => {
+          try {
+            await run(
+              (thread) => `/chat/${encodeURIComponent(thread)}/${action}`,
+              null
+            );
+            approval.hidden = true;
+          } catch (error) {
+            status.textContent = error.message;
+            addMessage("Error", error.message);
+          }
+        });
+      }
+
+      document.querySelector("#clear").addEventListener("click", () => {
+        messages.replaceChildren();
+        approval.hidden = true;
+        status.textContent = "Conversation view cleared. The server-side conversation remains.";
+      });
+    </script>
+  </body>
+</html>
