@@ -24,7 +24,9 @@ Open http://localhost:8002/ to use the simple browser chat. Choose a demo mercha
 
 ## Model providers
 
-The orchestrator uses LangChain chat-model adapters within the LangGraph answer node. Set `LLM_PROVIDER` in `.env` to select one provider; `fake` remains the default and needs no credentials.
+The application loads its environment values through the Pydantic `Settings` class in `app/settings.py`, including values from a local `.env` file. The orchestrator uses LangChain chat-model adapters within the LangGraph answer node. Set `LLM_PROVIDER` in `.env` to select one provider; `fake` remains the default and needs no credentials.
+
+The local service URL defaults in `.env.example` are for running services directly on the host. Compose sets its own internal service URLs (`store`, `orders-agent`, and `database`) because container loopback addresses differ from host addresses. For Compose on Windows, it also sets the Ollama endpoint to `host.docker.internal`; local runs use `localhost`. `ORCHESTRATOR_URL` is used by the local evaluation script.
 
 | Provider | Required settings | Example model |
 | --- | --- | --- |
@@ -33,7 +35,7 @@ The orchestrator uses LangChain chat-model adapters within the LangGraph answer 
 | OpenAI (`gpt` alias) | `OPENAI_API_KEY`, `OPENAI_MODEL` | `gpt-5-nano` |
 | Ollama | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | `llama3.2` |
 
-For example, set `LLM_PROVIDER=anthropic` to use Claude. Do not commit API keys. For Ollama with Docker Compose on Windows, run Ollama on the host, pull the selected model (for example, `ollama pull llama3.2`), and use `OLLAMA_BASE_URL=http://host.docker.internal:11434`. When running the Python services directly on the host, use `http://localhost:11434` instead.
+For example, set `LLM_PROVIDER=anthropic` to use Claude. Do not commit API keys. For Ollama, run Ollama on the host and pull the selected model (for example, `ollama pull llama3.2`). Compose on Windows uses `http://host.docker.internal:11434`; direct local Python runs use `http://localhost:11434`.
 
 Model creation is centralized in `app/config.py`; tool routing and action approval remain deterministic in the LangGraph flow. The tests and evaluation use the offline fake mode.
 

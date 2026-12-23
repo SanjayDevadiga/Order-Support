@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import json
-import os
 import uuid
 
 import httpx
 
+from app.settings import Settings
 
-ORCHESTRATOR_URL = os.getenv("ORCHESTRATOR_URL", "http://127.0.0.1:8002").rstrip("/")
-STORE_URL = os.getenv("STORE_URL", "http://127.0.0.1:8000").rstrip("/")
+settings = Settings()
+ORCHESTRATOR_URL = settings.orchestrator_url.rstrip("/")
+STORE_URL = settings.store_url.rstrip("/")
 MERCHANT_A = {"Authorization": "Bearer merchant-a-token"}
 
 

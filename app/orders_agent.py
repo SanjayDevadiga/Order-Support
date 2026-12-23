@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -9,10 +8,12 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 
 from app.safety import sanitize_order
+from app.settings import Settings
 
 
-STORE_URL = os.getenv("STORE_URL", "http://127.0.0.1:8000").rstrip("/")
-PUBLIC_AGENT_URL = os.getenv("AGENT_PUBLIC_URL", "http://127.0.0.1:8001").rstrip("/")
+settings = Settings()
+STORE_URL = settings.store_url.rstrip("/")
+PUBLIC_AGENT_URL = settings.agent_public_url.rstrip("/")
 
 app = FastAPI(title="ShopHub Orders Agent", version="1.0.0")
 

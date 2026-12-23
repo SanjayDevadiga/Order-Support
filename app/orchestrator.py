@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import os
 import re
 import aiosqlite
 from contextvars import ContextVar
@@ -25,13 +24,13 @@ from pydantic import BaseModel
 
 from app.config import FakeChatModel, model_factory
 from app.safety import redact_text, sanitize_tool_data
+from app.settings import Settings
 
 
-SUBAGENT_DISCOVERY_URL = os.getenv(
-    "ORDERS_AGENT_DISCOVERY_URL", "http://127.0.0.1:8001"
-).rstrip("/")
-DATABASE_PATH = Path(os.getenv("CHAT_DB_PATH", "data/checkpoints.sqlite"))
-DATABASE_URL = os.getenv("DATABASE_URL")
+settings = Settings()
+SUBAGENT_DISCOVERY_URL = settings.orders_agent_discovery_url.rstrip("/")
+DATABASE_PATH = settings.chat_db_path
+DATABASE_URL = settings.database_url
 _request_authorization: ContextVar[str] = ContextVar("request_authorization")
 _request_events: ContextVar[asyncio.Queue[dict[str, Any]] | None] = ContextVar(
     "request_events", default=None
