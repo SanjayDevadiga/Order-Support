@@ -22,7 +22,20 @@ The demo bearer tokens are `merchant-a-token`, `merchant-b-token`, and `unassign
 
 Open http://localhost:8002/ to use the simple browser chat. Choose a demo merchant, enter a message, and use the approval buttons when a refund or cancellation proposal is returned. The conversation ID keeps the same server-side conversation across requests.
 
-To use Gemini for answer generation, set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in the environment before starting Compose. `GEMINI_MODEL` defaults to `gemini-2.5-flash`. Never commit an API key. Model creation is centralized in `app/config.py`; tool routing and action approval remain deterministic in the LangGraph flow. The tests and evaluation use the offline fake mode.
+## Model providers
+
+The orchestrator uses LangChain chat-model adapters within the LangGraph answer node. Set `LLM_PROVIDER` in `.env` to select one provider; `fake` remains the default and needs no credentials.
+
+| Provider | Required settings | Example model |
+| --- | --- | --- |
+| Gemini | `GEMINI_API_KEY`, `GEMINI_MODEL` | `gemini-2.5-flash` |
+| Anthropic (`claude` alias) | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | `claude-haiku-5-5` |
+| OpenAI (`gpt` alias) | `OPENAI_API_KEY`, `OPENAI_MODEL` | `gpt-5-nano` |
+| Ollama | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | `llama3.2` |
+
+For example, set `LLM_PROVIDER=anthropic` to use Claude. Do not commit API keys. For Ollama with Docker Compose on Windows, run Ollama on the host, pull the selected model (for example, `ollama pull llama3.2`), and use `OLLAMA_BASE_URL=http://host.docker.internal:11434`. When running the Python services directly on the host, use `http://localhost:11434` instead.
+
+Model creation is centralized in `app/config.py`; tool routing and action approval remain deterministic in the LangGraph flow. The tests and evaluation use the offline fake mode.
 
 ## Chat and approvals
 
