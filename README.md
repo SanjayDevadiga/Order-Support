@@ -1,6 +1,6 @@
 # ShopHub Order Support
 
-A small, multi-tenant support assistant built with FastAPI and LangGraph. It includes an in-memory mock store, a separately hosted orders agent exposed via JSON-RPC 2.0, an SSE chat API, and approval-gated refunds/cancellations.
+A small, multi-tenant support assistant built with FastAPI and LangGraph. It includes an in-memory mock store, a separately hosted orders agent using Google's A2A protocol, an SSE chat API, and approval-gated refunds/cancellations.
 
 ## Run the stack
 
@@ -15,7 +15,7 @@ Services:
 | Service | URL |
 | --- | --- |
 | Store API | http://localhost:8000 |
-| Orders agent card | http://localhost:8001/agent-card |
+| Orders agent card | http://localhost:8001/.well-known/agent-card.json |
 | Chat orchestrator | http://localhost:8002 |
 
 The demo bearer tokens are `merchant-a-token`, `merchant-b-token`, and `unassigned-token`. They are mock fixtures, not production credentials.
@@ -38,6 +38,8 @@ The local service URL defaults in `.env.example` are for running services direct
 For example, set `LLM_PROVIDER=anthropic` to use Claude. Do not commit API keys. For Ollama, run Ollama on the host and pull the selected model (for example, `ollama pull llama3.2`). Compose on Windows uses `http://host.docker.internal:11434`; direct local Python runs use `http://localhost:11434`.
 
 Model creation is centralized in `app/config.py`; tool routing and action approval remain deterministic in the LangGraph flow. The tests and evaluation use the offline fake mode.
+
+The orchestrator discovers the orders agent through its A2A Agent Card and sends A2A messages for merchant validation and order skills. The bearer token is forwarded unchanged to the agent; the mock store remains a REST data API.
 
 ## Chat and approvals
 

@@ -1,11 +1,30 @@
 from __future__ import annotations
 
+import json
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request
+from a2a.helpers import new_task_from_user_message, new_text_part
+from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.events import EventQueue
+from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
+from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
+from a2a.types import (
+    AgentCapabilities,
+    AgentCard,
+    AgentInterface,
+    AgentSkill,
+    HTTPAuthSecurityScheme,
+    SecurityRequirement,
+    SecurityScheme,
+    StringList,
+    TaskState,
+)
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from app.safety import sanitize_order
 from app.settings import Settings
@@ -14,8 +33,72 @@ from app.settings import Settings
 settings = Settings()
 STORE_URL = settings.store_url.rstrip("/")
 PUBLIC_AGENT_URL = settings.agent_public_url.rstrip("/")
+_request_authorization: ContextVar[str | None] = ContextVar(
+    "orders_agent_authorization",
+    default=None,
+)
 
 app = FastAPI(title="ShopHub Orders Agent", version="1.0.0")
+
+AGENT_CARD = AgentCard(
+    name="ShopHub Orders Agent",
+    description="Merchant-scoped order lookup, listing, refund, and cancellation tools",
+    version="1.0.0",
+    supported_interfaces=[
+        AgentInterface(
+            url=PUBLIC_AGENT_URL,
+            protocol_binding="JSONRPC",
+            protocol_version="1.0",
+        )
+    ],
+    capabilities=AgentCapabilities(streaming=False),
+    security_schemes={
+        "bearerAuth": SecurityScheme(
+            http_auth_security_scheme=HTTPAuthSecurityScheme(
+                scheme="Bearer",
+            )
+        )
+    },
+    security_requirements=[
+        SecurityRequirement(schemes={"bearerAuth": StringList(list=[])})
+    ],
+    default_input_modes=["text/plain"],
+    default_output_modes=["application/json"],
+    skills=[
+        AgentSkill(
+            id="validate_merchant",
+            name="Validate merchant",
+            description="Validate the caller's bearer token and merchant assignment",
+            tags=["authorization"],
+            input_modes=["text/plain"],
+            output_modes=["application/json"],
+        ),
+        AgentSkill(
+            id="list_orders",
+            name="List orders",
+            description="List this merchant's orders, optionally by status or age",
+            tags=["orders"],
+            input_modes=["text/plain"],
+            output_modes=["application/json"],
+        ),
+        AgentSkill(
+            id="lookup_order",
+            name="Look up order",
+            description="Look up one order by id",
+            tags=["orders"],
+            input_modes=["text/plain"],
+            output_modes=["application/json"],
+        ),
+        AgentSkill(
+            id="execute_action",
+            name="Execute approved order action",
+            description="Execute a refund or cancellation after explicit approval",
+            tags=["orders", "actions"],
+            input_modes=["text/plain"],
+            output_modes=["application/json"],
+        ),
+    ],
+)
 
 
 @app.get("/health")
@@ -23,19 +106,23 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/agent-card")
-def agent_card() -> dict[str, Any]:
-    return {
-        "name": "ShopHub Orders Agent",
-        "description": "Merchant-scoped order lookup, listing, refund, and cancellation tools",
-        "skills": [
-            {"id": "list_orders", "description": "List this merchant's orders, optionally by status"},
-            {"id": "lookup_order", "description": "Look up one order by id"},
-            {"id": "execute_action", "description": "Execute a previously approved order action"},
-        ],
-        "endpoint": f"{PUBLIC_AGENT_URL}/rpc",
-        "protocol": "JSON-RPC 2.0",
-    }
+@app.middleware("http")
+async def require_agent_authorization(request: Request, call_next):
+    if request.url.path != "/" or request.method != "POST":
+        return await call_next(request)
+
+    authorization = request.headers.get("authorization")
+    if not authorization or not authorization.startswith("Bearer "):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "A bearer token is required"},
+        )
+
+    context_token = _request_authorization.set(authorization)
+    try:
+        return await call_next(request)
+    finally:
+        _request_authorization.reset(context_token)
 
 
 async def _store_request(
@@ -130,74 +217,73 @@ async def _call_tool(
     return {"error": f"Unknown tool: {name}"}
 
 
-@app.post("/rpc")
-async def rpc(
-    request: Request,
-    authorization: str | None = Header(default=None),
+async def _execute_skill(
+    name: str,
+    arguments: dict[str, Any],
+    authorization: str,
 ) -> dict[str, Any]:
-    try:
-        body = await request.json()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid JSON-RPC request")
-
-    request_id = body.get("id")
-    if (
-        not isinstance(body, dict)
-        or body.get("jsonrpc") != "2.0"
-        or "method" not in body
-        or "id" not in body
-    ):
-        return {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "error": {"code": -32600, "message": "Invalid Request"},
-        }
-
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="A bearer token is required")
-
-    method = body["method"]
-    if method == "auth/validate":
-        auth_result = await _store_request("GET", "/auth/me", authorization)
-        if isinstance(auth_result, dict) and "error" in auth_result:
-            return {"jsonrpc": "2.0", "id": request_id, "result": auth_result}
-        if auth_result.get("merchant") is None:
+    if name == "validate_merchant":
+        result = await _store_request("GET", "/auth/me", authorization)
+        if isinstance(result, dict) and "error" in result:
+            return result
+        if result.get("merchant") is None:
             return {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "result": {"error": "This account is not assigned to a merchant", "status_code": 403},
+                "error": "This account is not assigned to a merchant",
+                "status_code": 403,
             }
-        return {"jsonrpc": "2.0", "id": request_id, "result": {"data": {"valid": True}}}
-
-    if method != "tools/call":
-        return {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "error": {"code": -32601, "message": "Method not found"},
-        }
-    params = body.get("params")
-    if not isinstance(params, dict) or not isinstance(params.get("name"), str):
-        return {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "error": {"code": -32602, "message": "Invalid params"},
-        }
-    arguments = params.get("arguments", {})
-    if not isinstance(arguments, dict):
-        return {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "error": {"code": -32602, "message": "Invalid params"},
-        }
-
-    result = await _call_tool(params["name"], arguments, authorization)
-    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+        return {"data": {"valid": True}}
+    return await _call_tool(name, arguments, authorization)
 
 
-def rpc_request(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {
-        "jsonrpc": "2.0",
-        "id": str(uuid4()),
-        "method": method,
-        "params": params or {},
-    }
+class OrdersAgentExecutor(AgentExecutor):
+    async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        if context.message is None:
+            raise ValueError("An A2A user message is required")
+        task = context.current_task
+        if task is None:
+            task = new_task_from_user_message(context.message)
+            await event_queue.enqueue_event(task)
+        updater = TaskUpdater(event_queue, task.id, task.context_id)
+        await updater.start_work()
+
+        payload = json.loads(context.get_user_input())
+        if not isinstance(payload, dict):
+            raise ValueError("A2A request must be a JSON object")
+        name = payload.get("skill")
+        arguments = payload.get("arguments", {})
+        if not isinstance(name, str) or not isinstance(arguments, dict):
+            raise ValueError("A2A request must include a skill and object arguments")
+
+        authorization = _request_authorization.get()
+        if authorization is None:
+            raise RuntimeError("The A2A request has no authenticated bearer token")
+        try:
+            result = await _execute_skill(name, arguments, authorization)
+        except HTTPException as exc:
+            result = {"error": exc.detail, "status_code": exc.status_code}
+
+        await updater.add_artifact(
+            parts=[
+                new_text_part(
+                    json.dumps(result, ensure_ascii=True),
+                    media_type="application/json",
+                )
+            ],
+            name=f"{name} result",
+        )
+        await updater.complete()
+
+    async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
+        task = context.current_task
+        if task is None:
+            raise ValueError("A task is required to cancel")
+        await TaskUpdater(event_queue, task.id, task.context_id).cancel()
+
+
+request_handler = DefaultRequestHandler(
+    agent_executor=OrdersAgentExecutor(),
+    task_store=InMemoryTaskStore(),
+    agent_card=AGENT_CARD,
+)
+app.router.routes.extend(create_agent_card_routes(AGENT_CARD))
+app.router.routes.extend(create_jsonrpc_routes(request_handler, "/"))

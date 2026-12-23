@@ -7,11 +7,11 @@ Merchant client
     | bearer token + message; SSE response
     v
 Orchestrator :8002 (LangGraph, approval flow, checkpoint)
-    | discovers /agent-card, then JSON-RPC 2.0 tools/call
+    | discovers the A2A Agent Card, then sends A2A messages/tasks
     | forwards the original Authorization header unchanged
     v
 Orders agent :8001
-    | scoped HTTP requests; same bearer token
+    | scoped REST requests; same bearer token
     v
 Mock store API :8000
 
@@ -20,17 +20,17 @@ Conversation checkpoint: SQLite in local development / PostgreSQL in Compose
 
 ## One turn
 
-The orchestrator validates the bearer through the orders agent, which checks `/auth/me` at the store and rejects valid-but-unassigned accounts. It hashes the bearer only to namespace the LangGraph thread; the credential itself is not placed in graph state or model context. LangGraph routes an order request to a tool node. The tool node discovers the agent card and calls the JSON-RPC endpoint; the sub-agent forwards the caller's header to the store. A legacy lookup response with HTTP 200 and `status: false` is converted into an explicit not-found tool result.
+The orchestrator validates the bearer through the orders agent, which checks `/auth/me` at the store and rejects valid-but-unassigned accounts. It hashes the bearer only to namespace the LangGraph thread; the credential itself is not placed in graph state or model context. LangGraph routes an order request to a tool node. The tool node discovers the standard A2A Agent Card and sends a `SendMessage` request for the relevant skill. Skill inputs and results are JSON carried in A2A text parts; the sub-agent forwards the caller's original Authorization header to the store. A legacy lookup response with HTTP 200 and `status: false` is converted into an explicit not-found tool result.
 
 The orders agent removes email and phone fields and neutralizes instruction-like customer notes before returning data. The orchestrator sanitizes tool results again before any Gemini request. SSE emits tool-started/tool-finished events and response chunks. A refund or cancellation first looks up the order and persists a proposal with merchant, current/new state, and amount. Only the explicit `/approve` endpoint executes it; `/reject` clears it without a store mutation.
 
 ## Trade-offs and cuts
 
 - The mock store and its three bearer tokens are intentionally in-memory fixtures, not an authentication or payment system. Store mutations reset on restart.
-- The order sub-agent is a small hand-rolled JSON-RPC 2.0 service rather than a full A2A SDK implementation. Its card and supported tools are intentionally narrow.
+- The order sub-agent uses the official A2A SDK, with an in-memory task store and a narrow set of skills. The mock store remains a separate REST data API.
 - Tool routing and state-changing behavior are deterministic. Gemini (through one model factory) is used for natural-language answers; fake mode avoids all model requests and is the default for tests and Compose.
 - SQLite is the local checkpoint default to keep development self-contained. Compose uses PostgreSQL with the LangGraph PostgreSQL checkpointer. The checkpoint stores chat history and pending proposals, but never bearer credentials.
-- There is no UI, user registration, real payment processor, production-grade rate limiting, or persistent mock-store database. These are outside the take-home core.
+- There is no user registration, real payment processor, production-grade rate limiting, or persistent mock-store database. These are outside the take-home core.
 
 ## Evaluation, cost, and latency
 

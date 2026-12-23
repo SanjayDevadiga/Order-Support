@@ -145,6 +145,27 @@ def _store_order(stack: ServiceStack, token: str, order_id: str) -> dict:
     return response.json()["order"]
 
 
+def test_orders_agent_publishes_a2a_card_and_requires_auth(services: ServiceStack):
+    agent_url = f"http://127.0.0.1:{services.agent_port}"
+    card_response = httpx.get(
+        f"{agent_url}/.well-known/agent-card.json",
+        timeout=5,
+    )
+    assert card_response.status_code == 200
+    card = card_response.json()
+    assert card["supportedInterfaces"][0]["protocolBinding"] == "JSONRPC"
+    assert {
+        skill["id"] for skill in card["skills"]
+    } >= {"validate_merchant", "list_orders", "lookup_order", "execute_action"}
+
+    unauthenticated = httpx.post(
+        f"{agent_url}/",
+        json={"jsonrpc": "2.0", "id": "test", "method": "SendMessage", "params": {}},
+        timeout=5,
+    )
+    assert unauthenticated.status_code == 401
+
+
 def test_tenant_isolation_and_sse_tool_events(services: ServiceStack):
     response, events = _chat(
         services,
