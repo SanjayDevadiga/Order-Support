@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -519,6 +519,11 @@ async def _stream_turn(
 
 
 app = FastAPI(title="ShopHub Support Orchestrator", version="1.0.0")
+
+
+@app.get("/")
+def frontend() -> FileResponse:
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
 @app.get("/health")

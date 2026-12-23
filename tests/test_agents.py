@@ -169,6 +169,15 @@ def test_tenant_isolation_and_sse_tool_events(services: ServiceStack):
     assert "Priya Rao" in _answer(merchant_b_events)
 
 
+def test_frontend_is_served_by_orchestrator(services: ServiceStack):
+    response = httpx.get(services.base_url, timeout=5)
+
+    assert response.status_code == 200
+    assert "ShopHub Order Support" in response.text
+    assert 'id="token"' in response.text
+    assert 'id="approve"' in response.text
+
+
 def test_refund_approval_and_rejection(services: ServiceStack):
     headers = {"Authorization": "Bearer merchant-a-token"}
     proposal_response, proposal_events = _chat(

@@ -20,6 +20,8 @@ Services:
 
 The demo bearer tokens are `merchant-a-token`, `merchant-b-token`, and `unassigned-token`. They are mock fixtures, not production credentials.
 
+Open http://localhost:8002/ to use the simple browser chat. Choose a demo merchant, enter a message, and use the approval buttons when a refund or cancellation proposal is returned. The conversation ID keeps the same server-side conversation across requests.
+
 To use Gemini for answer generation, set `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` in the environment before starting Compose. `GEMINI_MODEL` defaults to `gemini-2.5-flash`. Never commit an API key. Model creation is centralized in `app/config.py`; tool routing and action approval remain deterministic in the LangGraph flow. The tests and evaluation use the offline fake mode.
 
 ## Chat and approvals
